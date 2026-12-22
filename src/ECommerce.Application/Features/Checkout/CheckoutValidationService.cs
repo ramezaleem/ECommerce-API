@@ -1,6 +1,8 @@
 using ECommerce.Application.Features.Addresses;
 using ECommerce.Application.Features.Cart.Get;
 using ECommerce.Application.Features.PaymentMethods;
+using ECommerce.Application.Coupons;
+using ECommerce.Domain.Coupons;
 using FluentValidation;
 
 namespace ECommerce.Application.Features.Checkout;
@@ -20,19 +22,25 @@ public sealed class CheckoutValidationService : ICheckoutValidationService
     private readonly ISavedPaymentMethodRepository _paymentMethods;
     private readonly IGetCurrentCartService _cartService;
     private readonly TimeProvider _clock;
+    private readonly ICouponLookupRepository _coupons;
+    private readonly ICouponValidationService _couponValidation;
 
     public CheckoutValidationService(
         IValidator<CheckoutRequest> validator,
         IAddressRepository addresses,
         ISavedPaymentMethodRepository paymentMethods,
         IGetCurrentCartService cartService,
-        TimeProvider clock)
+        TimeProvider clock,
+        ICouponLookupRepository coupons,
+        ICouponValidationService couponValidation)
     {
         _validator = validator;
         _addresses = addresses;
         _paymentMethods = paymentMethods;
         _cartService = cartService;
         _clock = clock;
+        _coupons = coupons;
+        _couponValidation = couponValidation;
     }
 
     public async Task<CheckoutValidationResult> ValidateAsync(
@@ -84,7 +92,29 @@ public sealed class CheckoutValidationService : ICheckoutValidationService
 
         if (!string.IsNullOrWhiteSpace(request.CouponCode))
         {
-            failures.Add(CheckoutValidationFailure.CouponCannotBeVerified);
+            var coupon = await _coupons.FindByCodeAsync(request.CouponCode.Trim().ToUpperInvariant(), cancellationToken);
+            if (coupon is null)
+            {
+                failures.Add(CheckoutValidationFailure.CouponNotFound);
+            }
+            else
+            {
+                var couponDefinition = new CouponDefinition(
+                    coupon.Code,
+                    coupon.IsActive,
+                    coupon.ValidFromUtc,
+                    coupon.ValidUntilUtc,
+                    coupon.MinimumOrderSubtotal,
+                    coupon.MaximumRedemptions,
+                    coupon.RedemptionCount);
+                var couponResult = _couponValidation.Validate(
+                    couponDefinition,
+                    new CouponValidationContext(request.CouponCode, cart.EstimatedSubtotal, _clock.GetUtcNow()));
+                if (!couponResult.IsValid)
+                {
+                    failures.Add(CheckoutValidationFailure.CouponInvalid);
+                }
+            }
         }
 
         return new CheckoutValidationResult(failures.Count == 0, failures, cart);

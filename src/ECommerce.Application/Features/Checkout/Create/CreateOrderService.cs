@@ -8,6 +8,7 @@ public interface IOrderCreationRepository
     Task<Order> CreateAsync(
         Guid userId,
         Guid shippingAddressId,
+        string? couponCode,
         DateTimeOffset createdAtUtc,
         CancellationToken cancellationToken = default);
 }
@@ -35,7 +36,10 @@ public enum OrderCreationFailure
     CartNotFound,
     EmptyCart,
     ProductUnavailable,
-    InsufficientStock
+    InsufficientStock,
+    CouponNotFound,
+    CouponInvalid,
+    CouponAlreadyUsed
 }
 
 public interface ICreateOrderService
@@ -77,6 +81,7 @@ public sealed class CreateOrderService : ICreateOrderService
         var order = await _repository.CreateAsync(
             userId,
             request.ShippingAddressId,
+            request.CouponCode,
             _clock.GetUtcNow(),
             cancellationToken);
 

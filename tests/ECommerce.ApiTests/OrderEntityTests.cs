@@ -1,6 +1,11 @@
 using ECommerce.Domain.Orders;
+using ECommerce.Domain.Catalog;
+using ECommerce.Domain.Inventory;
+using ECommerce.Domain.Coupons;
 using ECommerce.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace ECommerce.ApiTests;
 
@@ -111,6 +116,47 @@ public sealed class OrderEntityTests
         Assert.Equal((18, 2), (orderItem.FindProperty(nameof(OrderItem.UnitPrice))!.GetPrecision(), orderItem.FindProperty(nameof(OrderItem.UnitPrice))!.GetScale()));
         Assert.True(order.FindProperty(nameof(Order.Version))!.IsConcurrencyToken);
         Assert.NotNull(db.Model.FindEntityType(typeof(OrderStatusHistory))!.FindProperty(nameof(OrderStatusHistory.ChangedByUserId)));
+        var designModel = db.GetService<IDesignTimeModel>().Model;
+        Assert.Contains(
+            designModel.FindEntityType(typeof(Product))!.GetCheckConstraints(),
+            constraint => constraint.Name == "CK_Products_StockQuantity_NonNegative");
+        Assert.Equal("InventoryTransactions", db.Model.FindEntityType(typeof(InventoryTransaction))!.GetTableName());
+        Assert.Contains(
+            designModel.FindEntityType(typeof(InventoryTransaction))!.GetCheckConstraints(),
+            constraint => constraint.Name == "CK_InventoryTransactions_QuantityDelta_NonZero");
+        var inventoryTransaction = designModel.FindEntityType(typeof(InventoryTransaction))!;
+        Assert.Contains(inventoryTransaction.GetIndexes(), index => index.IsUnique &&
+            index.GetDatabaseName() == "UX_InventoryTransactions_Order_Product_Reason" &&
+            index.Properties.Select(property => property.Name).SequenceEqual(["OrderId", "ProductId", "Reason", "ReturnRequestId"]));
+        Assert.Contains(inventoryTransaction.GetCheckConstraints(), constraint =>
+            constraint.Name == "CK_InventoryTransactions_ReturnRequest_Reason");
+        Assert.True(db.Model.FindEntityType(typeof(Coupon))!.FindProperty(nameof(Coupon.Version))!.IsConcurrencyToken);
+        var couponUsage = db.Model.FindEntityType(typeof(CouponUsage))!;
+        Assert.Equal("CouponUsages", couponUsage.GetTableName());
+        Assert.Contains(couponUsage.GetIndexes(), index =>
+            index.IsUnique && index.GetDatabaseName() == "UX_CouponUsages_OrderId" &&
+            index.Properties.Select(property => property.Name).SequenceEqual([nameof(CouponUsage.OrderId)]));
+        var productReview = db.Model.FindEntityType(typeof(ProductReview))!;
+        Assert.Equal("ProductReviews", productReview.GetTableName());
+        Assert.Contains(productReview.GetIndexes(), index =>
+            index.IsUnique && index.GetDatabaseName() == "UX_ProductReviews_User_Product" &&
+            index.Properties.Select(property => property.Name).SequenceEqual([nameof(ProductReview.UserId), nameof(ProductReview.ProductId)]));
+        Assert.True(productReview.FindProperty(nameof(ProductReview.Version))!.IsConcurrencyToken);
+        Assert.False(productReview.FindProperty(nameof(ProductReview.ModerationStatus))!.IsNullable);
+        Assert.Contains(productReview.GetIndexes(), index => index.GetDatabaseName() == "IX_ProductReviews_Product_Status_Rating");
+        var returnRequestItem = db.Model.FindEntityType(typeof(ReturnRequestItem))!;
+        Assert.Contains(returnRequestItem.GetForeignKeys(), foreignKey =>
+            foreignKey.PrincipalEntityType.ClrType == typeof(OrderItem) &&
+            foreignKey.Properties.Select(property => property.Name).SequenceEqual(["OrderId", "OrderItemId"]));
+        Assert.Contains(returnRequestItem.GetForeignKeys(), foreignKey =>
+            foreignKey.PrincipalEntityType.ClrType == typeof(ReturnRequest) &&
+            foreignKey.Properties.Select(property => property.Name).SequenceEqual(["ReturnRequestId", "OrderId"]));
+        var returnRequest = db.Model.FindEntityType(typeof(ReturnRequest))!;
+        Assert.True(returnRequest.FindProperty(nameof(ReturnRequest.Version))!.IsConcurrencyToken);
+        Assert.False(returnRequest.FindProperty(nameof(ReturnRequest.Status))!.IsNullable);
+        Assert.Contains(
+            designModel.FindEntityType(typeof(Coupon))!.GetCheckConstraints(),
+            constraint => constraint.Name == "CK_Coupons_Percentage_Range");
         Assert.NotNull(order.FindNavigation(nameof(Order.Items)));
         Assert.NotNull(order.FindNavigation(nameof(Order.StatusHistory)));
         Assert.Equal("OrderStatusHistory", db.Model.FindEntityType(typeof(OrderStatusHistory))!.GetTableName());

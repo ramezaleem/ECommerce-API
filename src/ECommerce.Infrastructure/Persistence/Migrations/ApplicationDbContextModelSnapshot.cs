@@ -1,5 +1,8 @@
 using ECommerce.Infrastructure.Persistence;
 using ECommerce.Domain.Orders;
+using ECommerce.Domain.Inventory;
+using ECommerce.Domain.Coupons;
+using ECommerce.Domain.Catalog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -35,6 +38,9 @@ public partial class ApplicationDbContextModelSnapshot : ModelSnapshot
         {
             entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
             entity.Property<DateTimeOffset>("CreatedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<DateTimeOffset?>("DecidedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<string>("DecisionNote").HasMaxLength(1000).HasColumnType("nvarchar(1000)");
+            entity.Property<Guid?>("DecidedByUserId").HasColumnType("uniqueidentifier");
             entity.Property<decimal>("Discount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
             entity.Property<decimal>("ServiceCharge").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
             entity.Property<decimal>("Shipping").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
@@ -68,6 +74,7 @@ public partial class ApplicationDbContextModelSnapshot : ModelSnapshot
             entity.Property<int>("Quantity").HasColumnType("int");
             entity.Property<decimal>("UnitPrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
             entity.HasKey("Id");
+            entity.HasAlternateKey("OrderId", "Id").HasName("AK_OrderItems_Order_Id");
             entity.HasIndex("OrderId").HasDatabaseName("IX_OrderItems_OrderId");
             entity.HasOne("ECommerce.Domain.Orders.Order", null).WithMany("Items").HasForeignKey("OrderId").OnDelete(DeleteBehavior.Cascade).IsRequired();
             entity.ToTable("OrderItems");
@@ -88,6 +95,77 @@ public partial class ApplicationDbContextModelSnapshot : ModelSnapshot
             entity.HasOne("ECommerce.Domain.Orders.Order", null).WithMany("StatusHistory").HasForeignKey("OrderId").OnDelete(DeleteBehavior.Cascade).IsRequired();
             entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("ChangedByUserId").OnDelete(DeleteBehavior.Restrict);
             entity.ToTable("OrderStatusHistory");
+        });
+        modelBuilder.Entity("ECommerce.Domain.Inventory.InventoryTransaction", entity =>
+        {
+            entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("ActorUserId").HasColumnType("uniqueidentifier");
+            entity.Property<DateTimeOffset>("CreatedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<Guid>("OrderId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("ProductId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid?>("ReturnRequestId").HasColumnType("uniqueidentifier");
+            entity.Property<int>("QuantityDelta").HasColumnType("int");
+            entity.Property<InventoryTransactionReason>("Reason").HasConversion<string>().IsRequired().HasMaxLength(40).HasColumnType("nvarchar(40)");
+            entity.HasKey("Id");
+            entity.HasIndex("ActorUserId");
+            entity.HasIndex("OrderId");
+            entity.HasIndex("OrderId", "ProductId", "Reason", "ReturnRequestId").IsUnique().HasDatabaseName("UX_InventoryTransactions_Order_Product_Reason");
+            entity.HasIndex("ProductId", "CreatedAtUtc").HasDatabaseName("IX_InventoryTransactions_Product_CreatedAtUtc");
+            entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("ActorUserId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Orders.Order", null).WithMany().HasForeignKey("OrderId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Catalog.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Orders.ReturnRequest", null).WithMany().HasForeignKey("ReturnRequestId").OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable("InventoryTransactions", table =>
+            {
+                table.HasCheckConstraint("CK_InventoryTransactions_QuantityDelta_NonZero", "[QuantityDelta] <> 0");
+                table.HasCheckConstraint("CK_InventoryTransactions_ReturnRequest_Reason", "([Reason] = 'ReturnRestock' AND [ReturnRequestId] IS NOT NULL AND [QuantityDelta] > 0) OR ([Reason] <> 'ReturnRestock' AND [ReturnRequestId] IS NULL)");
+            });
+        });
+        modelBuilder.Entity("ECommerce.Domain.Coupons.Coupon", entity =>
+        {
+            entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
+            entity.Property<string>("Code").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+            entity.Property<decimal>("DiscountValue").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+            entity.Property<CouponDiscountKind>("DiscountKind").HasConversion<string>().IsRequired().HasMaxLength(20).HasColumnType("nvarchar(20)");
+            entity.Property<bool>("IsActive").HasColumnType("bit");
+            entity.Property<int?>("MaximumRedemptions").HasColumnType("int");
+            entity.Property<decimal>("MinimumOrderSubtotal").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+            entity.Property<int>("RedemptionCount").HasColumnType("int");
+            entity.Property<DateTimeOffset?>("ValidFromUtc").HasColumnType("datetimeoffset");
+            entity.Property<DateTimeOffset?>("ValidUntilUtc").HasColumnType("datetimeoffset");
+            entity.Property<Guid>("Version").IsConcurrencyToken().HasColumnType("uniqueidentifier");
+            entity.HasKey("Id");
+            entity.HasIndex("Code").IsUnique().HasDatabaseName("UX_Coupons_Code");
+            entity.HasIndex("IsActive", "ValidUntilUtc").HasDatabaseName("IX_Coupons_Active_ValidUntilUtc");
+            entity.ToTable("Coupons", table =>
+            {
+                table.HasCheckConstraint("CK_Coupons_DiscountValue_Positive", "[DiscountValue] > 0");
+                table.HasCheckConstraint("CK_Coupons_MinimumSubtotal_NonNegative", "[MinimumOrderSubtotal] >= 0");
+                table.HasCheckConstraint("CK_Coupons_RedemptionCounts_NonNegative", "[RedemptionCount] >= 0 AND ([MaximumRedemptions] IS NULL OR [MaximumRedemptions] > 0)");
+                table.HasCheckConstraint("CK_Coupons_DiscountKind_Valid", "[DiscountKind] IN ('FixedAmount', 'Percentage')");
+                table.HasCheckConstraint("CK_Coupons_Percentage_Range", "[DiscountKind] <> 'Percentage' OR [DiscountValue] <= 100");
+                table.HasCheckConstraint("CK_Coupons_ValidityWindow", "[ValidFromUtc] IS NULL OR [ValidUntilUtc] IS NULL OR [ValidUntilUtc] > [ValidFromUtc]");
+            });
+        });
+        modelBuilder.Entity("ECommerce.Domain.Coupons.CouponUsage", entity =>
+        {
+            entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
+            entity.Property<string>("CodeSnapshot").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
+            entity.Property<Guid>("CouponId").HasColumnType("uniqueidentifier");
+            entity.Property<decimal>("DiscountAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+            entity.Property<DateTimeOffset?>("ReleasedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<Guid>("OrderId").HasColumnType("uniqueidentifier");
+            entity.Property<CouponUsageStatus>("Status").HasConversion<string>().IsRequired().HasMaxLength(20).HasColumnType("nvarchar(20)");
+            entity.Property<DateTimeOffset>("UsedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<Guid>("UserId").HasColumnType("uniqueidentifier");
+            entity.HasKey("Id");
+            entity.HasIndex("CouponId", "UsedAtUtc").HasDatabaseName("IX_CouponUsages_Coupon_UsedAtUtc");
+            entity.HasIndex("OrderId").IsUnique().HasDatabaseName("UX_CouponUsages_OrderId");
+            entity.HasIndex("UserId");
+            entity.HasOne("ECommerce.Domain.Coupons.Coupon", null).WithMany().HasForeignKey("CouponId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Orders.Order", null).WithMany().HasForeignKey("OrderId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("UserId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.ToTable("CouponUsages", table => table.HasCheckConstraint("CK_CouponUsages_DiscountAmount_NonNegative", "[DiscountAmount] >= 0"));
         });
         modelBuilder.Entity("ECommerce.Domain.Shopping.ShoppingCart", entity =>
         {
@@ -135,7 +213,10 @@ public partial class ApplicationDbContextModelSnapshot : ModelSnapshot
             entity.HasIndex("IsActive", "IsFeatured", "CreatedAtUtc").HasDatabaseName("IX_Products_Active_Featured_CreatedAtUtc");
             entity.HasIndex("Slug").IsUnique().HasDatabaseName("UX_Products_Slug");
             entity.HasOne("ECommerce.Domain.Catalog.Category", null).WithMany().HasForeignKey("CategoryId").OnDelete(DeleteBehavior.Restrict).IsRequired();
-            entity.ToTable("Products");
+            entity.ToTable("Products", table =>
+            {
+                table.HasCheckConstraint("CK_Products_StockQuantity_NonNegative", "[StockQuantity] >= 0");
+            });
         });
         modelBuilder.Entity("ECommerce.Domain.Catalog.Category", entity =>
         {
@@ -149,6 +230,86 @@ public partial class ApplicationDbContextModelSnapshot : ModelSnapshot
             entity.HasIndex("IsActive", "DisplayOrder");
             entity.HasIndex("Slug").IsUnique().HasDatabaseName("UX_Categories_Slug");
             entity.ToTable("Categories");
+        });
+        modelBuilder.Entity("ECommerce.Domain.Catalog.ProductReview", entity =>
+        {
+            entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
+            entity.Property<string>("Comment").HasMaxLength(2000).HasColumnType("nvarchar(2000)");
+            entity.Property<DateTimeOffset>("CreatedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<DateTimeOffset?>("ModeratedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<string>("ModerationNote").HasMaxLength(500).HasColumnType("nvarchar(500)");
+            entity.Property<ReviewModerationStatus>("ModerationStatus").HasConversion<string>().IsRequired().HasMaxLength(20).HasColumnType("nvarchar(20)");
+            entity.Property<Guid?>("ModeratorUserId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("OrderId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("ProductId").HasColumnType("uniqueidentifier");
+            entity.Property<int>("Rating").HasColumnType("int");
+            entity.Property<Guid>("UserId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("Version").IsConcurrencyToken().HasColumnType("uniqueidentifier");
+            entity.HasKey("Id");
+            entity.HasIndex("OrderId").HasDatabaseName("IX_ProductReviews_OrderId");
+            entity.HasIndex("ProductId", "CreatedAtUtc").HasDatabaseName("IX_ProductReviews_Product_CreatedAtUtc");
+            entity.HasIndex("ProductId", "ModerationStatus", "Rating").HasDatabaseName("IX_ProductReviews_Product_Status_Rating");
+            entity.HasIndex("ModerationStatus", "CreatedAtUtc").HasDatabaseName("IX_ProductReviews_Status_CreatedAtUtc");
+            entity.HasIndex("ModeratorUserId");
+            entity.HasIndex("UserId", "ProductId").IsUnique().HasDatabaseName("UX_ProductReviews_User_Product");
+            entity.HasOne("ECommerce.Domain.Orders.Order", null).WithMany().HasForeignKey("OrderId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Catalog.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("UserId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("ModeratorUserId").OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable("ProductReviews", table =>
+            {
+                table.HasCheckConstraint("CK_ProductReviews_Rating_Range", "[Rating] BETWEEN 1 AND 5");
+                table.HasCheckConstraint("CK_ProductReviews_ModerationStatus_Valid", "[ModerationStatus] IN ('Pending', 'Approved', 'Rejected')");
+            });
+        });
+        modelBuilder.Entity("ECommerce.Domain.Orders.ReturnRequest", entity =>
+        {
+            entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
+            entity.Property<DateTimeOffset>("CreatedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<string>("Reason").IsRequired().HasMaxLength(1000).HasColumnType("nvarchar(1000)");
+            entity.Property<ReturnRequestStatus>("Status").HasConversion<string>().IsRequired().HasMaxLength(20).HasColumnType("nvarchar(20)");
+            entity.Property<DateTimeOffset>("UpdatedAtUtc").HasColumnType("datetimeoffset");
+            entity.Property<Guid>("UserId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("OrderId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("Version").IsConcurrencyToken().HasColumnType("uniqueidentifier");
+            entity.HasKey("Id");
+            entity.HasAlternateKey("Id", "OrderId").HasName("AK_ReturnRequests_Id_Order");
+            entity.HasIndex("OrderId", "Status", "CreatedAtUtc").HasDatabaseName("IX_ReturnRequests_Order_Status_CreatedAtUtc");
+            entity.HasIndex("DecidedByUserId").HasDatabaseName("IX_ReturnRequests_DecidedByUserId");
+            entity.HasIndex("UserId", "CreatedAtUtc").HasDatabaseName("IX_ReturnRequests_User_CreatedAtUtc");
+            entity.HasOne("ECommerce.Domain.Orders.Order", null).WithMany().HasForeignKey("OrderId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("UserId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Identity.UserAccount", null).WithMany().HasForeignKey("DecidedByUserId").OnDelete(DeleteBehavior.Restrict);
+            entity.Navigation("Items").UsePropertyAccessMode(PropertyAccessMode.Field);
+            entity.ToTable("ReturnRequests", table =>
+            {
+                table.HasCheckConstraint("CK_ReturnRequests_Status_Valid", "[Status] IN ('Pending', 'Approved', 'Rejected', 'Completed')");
+                table.HasCheckConstraint("CK_ReturnRequests_Decision_Fields", "([Status] = 'Pending' AND [DecidedByUserId] IS NULL AND [DecidedAtUtc] IS NULL) OR ([Status] <> 'Pending' AND [DecidedByUserId] IS NOT NULL AND [DecidedAtUtc] IS NOT NULL)");
+                table.HasCheckConstraint("CK_ReturnRequests_Rejection_Note", "[Status] <> 'Rejected' OR [DecisionNote] IS NOT NULL");
+            });
+        });
+        modelBuilder.Entity("ECommerce.Domain.Orders.ReturnRequestItem", entity =>
+        {
+            entity.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("OrderItemId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("OrderId").HasColumnType("uniqueidentifier");
+            entity.Property<Guid>("ProductId").HasColumnType("uniqueidentifier");
+            entity.Property<string>("ProductName").IsRequired().HasMaxLength(150).HasColumnType("nvarchar(150)");
+            entity.Property<int>("Quantity").HasColumnType("int");
+            entity.Property<Guid>("ReturnRequestId").HasColumnType("uniqueidentifier");
+            entity.Property<decimal>("UnitPrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+            entity.HasKey("Id");
+            entity.HasIndex("OrderItemId").HasDatabaseName("IX_ReturnRequestItems_OrderItemId");
+            entity.HasIndex("OrderId", "OrderItemId").HasDatabaseName("IX_ReturnRequestItems_Order_OrderItem");
+            entity.HasIndex("ReturnRequestId", "OrderItemId").IsUnique().HasDatabaseName("UX_ReturnRequestItems_Request_OrderItem");
+            entity.HasOne("ECommerce.Domain.Orders.OrderItem", null).WithMany().HasForeignKey("OrderId", "OrderItemId").HasPrincipalKey("OrderId", "Id").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Catalog.Product", null).WithMany().HasForeignKey("ProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+            entity.HasOne("ECommerce.Domain.Orders.ReturnRequest", null).WithMany("Items").HasForeignKey("ReturnRequestId", "OrderId").HasPrincipalKey("Id", "OrderId").OnDelete(DeleteBehavior.Cascade).IsRequired();
+            entity.ToTable("ReturnRequestItems", table =>
+            {
+                table.HasCheckConstraint("CK_ReturnRequestItems_Quantity_Positive", "[Quantity] > 0");
+                table.HasCheckConstraint("CK_ReturnRequestItems_UnitPrice_Positive", "[UnitPrice] > 0");
+            });
         });
         modelBuilder.Entity("ECommerce.Domain.Payments.SavedPaymentMethod", entity =>
         {

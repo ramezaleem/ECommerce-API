@@ -9,7 +9,8 @@ public enum OrderCancellationFailure
     InvalidUser,
     OrderNotFound,
     OrderCannotBeCancelled,
-    InventoryRestoreConflict
+    InventoryRestoreConflict,
+    CouponReleaseConflict
 }
 
 public sealed class OrderCancellationException : Exception

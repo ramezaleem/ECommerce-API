@@ -1,5 +1,12 @@
 namespace ECommerce.Application.Coupons;
 
+using ECommerce.Domain.Coupons;
+
+public interface ICouponLookupRepository
+{
+    Task<Coupon?> FindByCodeAsync(string normalizedCode, CancellationToken cancellationToken = default);
+}
+
 public sealed record CouponDefinition(
     string Code,
     bool IsActive,

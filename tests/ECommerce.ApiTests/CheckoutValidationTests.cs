@@ -4,6 +4,8 @@ using ECommerce.Application.Features.Checkout;
 using ECommerce.Application.Features.PaymentMethods;
 using ECommerce.Domain.Customers;
 using ECommerce.Domain.Payments;
+using ECommerce.Application.Coupons;
+using ECommerce.Domain.Coupons;
 
 namespace ECommerce.ApiTests;
 
@@ -53,7 +55,7 @@ public sealed class CheckoutValidationTests
 
         var result = await service.ValidateAsync(userId, new CheckoutRequest(addressId, null, "SAVE10"));
 
-        Assert.Contains(CheckoutValidationFailure.CouponCannotBeVerified, result.Failures);
+        Assert.Contains(CheckoutValidationFailure.CouponNotFound, result.Failures);
     }
 
     [Fact]
@@ -102,7 +104,9 @@ public sealed class CheckoutValidationTests
             new FakeAddressRepository(ownerId, addressId),
             new FakePaymentMethodRepository(paymentMethodId, paymentMethod),
             new FakeCartService(cart),
-            new FixedTimeProvider(Now));
+            new FixedTimeProvider(Now),
+            new FakeCouponLookupRepository(),
+            new CouponValidationService());
 
     private static CurrentCartResponse CartWith(params CurrentCartItemResponse[] items) =>
         new(Guid.NewGuid(), items, items.Sum(item => item.Quantity), items.Sum(item => item.EstimatedLineTotal), Now);
@@ -137,6 +141,12 @@ public sealed class CheckoutValidationTests
     private sealed class FakeCartService(CurrentCartResponse cart) : IGetCurrentCartService
     {
         public Task<CurrentCartResponse> GetAsync(Guid userId, CancellationToken cancellationToken = default) => Task.FromResult(cart);
+    }
+
+    private sealed class FakeCouponLookupRepository : ICouponLookupRepository
+    {
+        public Task<Coupon?> FindByCodeAsync(string normalizedCode, CancellationToken cancellationToken = default) =>
+            Task.FromResult<Coupon?>(null);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

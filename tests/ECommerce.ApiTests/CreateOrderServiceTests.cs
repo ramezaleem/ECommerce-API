@@ -21,6 +21,7 @@ public sealed class CreateOrderServiceTests
 
         Assert.Equal(1, validation.Calls);
         Assert.Equal(1, repository.Calls);
+        Assert.Null(repository.CouponCode);
         Assert.Equal(29m, response.Total);
         Assert.Equal(CheckoutStatus.PendingPayment, response.Status);
         Assert.Equal(30m, Assert.Single(response.Items).LineTotal);
@@ -39,6 +40,21 @@ public sealed class CreateOrderServiceTests
 
         Assert.Equal(failures, exception.Failures);
         Assert.Equal(0, repository.Calls);
+    }
+
+    [Fact]
+    public async Task Passes_validated_coupon_code_to_transactional_order_repository()
+    {
+        var userId = Guid.NewGuid();
+        var repository = new FakeOrderRepository(CreateOrder(userId));
+        var service = new CreateOrderService(
+            new FakeCheckoutValidation(new CheckoutValidationResult(true, [], null)),
+            repository,
+            new FixedTimeProvider());
+
+        await service.CreateAsync(userId, new CheckoutRequest(Guid.NewGuid(), null, " SAVE10 "));
+
+        Assert.Equal(" SAVE10 ", repository.CouponCode);
     }
 
     private static Order CreateOrder(Guid userId) => Order.Create(
@@ -69,14 +85,17 @@ public sealed class CreateOrderServiceTests
     private sealed class FakeOrderRepository(Order order) : IOrderCreationRepository
     {
         public int Calls { get; private set; }
+        public string? CouponCode { get; private set; }
 
         public Task<Order> CreateAsync(
             Guid userId,
             Guid shippingAddressId,
+            string? couponCode,
             DateTimeOffset createdAtUtc,
             CancellationToken cancellationToken = default)
         {
             Calls++;
+            CouponCode = couponCode;
             return Task.FromResult(order);
         }
     }

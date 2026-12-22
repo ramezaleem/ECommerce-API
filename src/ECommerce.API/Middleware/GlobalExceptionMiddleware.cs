@@ -15,6 +15,14 @@ using ECommerce.Application.Features.Orders.History;
 using ECommerce.Application.Features.Orders.Details;
 using ECommerce.Application.Features.Orders.Cancel;
 using ECommerce.Application.Features.Orders.AdminStatus;
+using ECommerce.Application.Features.Coupons.Admin;
+using ECommerce.Application.Features.Reviews.Create;
+using ECommerce.Application.Features.Reviews.Update;
+using ECommerce.Application.Features.Reviews.Admin;
+using ECommerce.Application.Features.Reviews.Summary;
+using ECommerce.Application.Features.Returns.Create;
+using ECommerce.Application.Features.Returns.Admin;
+using ECommerce.Domain.Coupons;
 using ECommerce.Domain.Catalog;
 using ECommerce.Application.Features.Auth.Refresh;
 using Microsoft.AspNetCore.Mvc;
@@ -188,6 +196,44 @@ public sealed class GlobalExceptionMiddleware
                 }
             });
         }
+        catch (CouponNotFoundException ex)
+        {
+            _logger.LogInformation("Coupon admin resource was not found.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails
+                {
+                    Status = StatusCodes.Status404NotFound,
+                    Title = "Coupon not found",
+                    Detail = ex.Message,
+                    Instance = context.Request.Path
+                }
+            });
+        }
+        catch (Exception ex) when (ex is CouponCodeConflictException or CouponConcurrencyException)
+        {
+            _logger.LogInformation("Coupon admin mutation conflicted.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Coupon conflict",
+                    Detail = ex.Message,
+                    Instance = context.Request.Path
+                }
+            });
+        }
         catch (AdminOrderStatusRequestException ex)
         {
             _logger.LogInformation("Admin submitted an unsupported order status request.");
@@ -319,6 +365,170 @@ public sealed class GlobalExceptionMiddleware
                     Status = StatusCodes.Status409Conflict,
                     Title = "Checkout cannot proceed",
                     Detail = string.Join(", ", ex.Failures),
+                    Instance = context.Request.Path
+                }
+            });
+        }
+        catch (ReviewCreationException ex) when (ex.Failure is ReviewCreationFailure.ProductNotFound or ReviewCreationFailure.OrderNotFound)
+        {
+            _logger.LogInformation("Review target was not found: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 404, Title = "Review resource not found", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReviewCreationException ex)
+        {
+            _logger.LogInformation("Review creation was rejected: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 409, Title = "Review could not be created", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReviewUpdateException ex) when (ex.Failure == ReviewUpdateFailure.ReviewNotFound)
+        {
+            _logger.LogInformation("Review update target was not found for the authenticated user.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 404, Title = "Review not found", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReviewUpdateException ex)
+        {
+            _logger.LogInformation("Review update was rejected: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 409, Title = "Review update conflict", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReviewModerationException ex) when (ex.Failure == ReviewModerationFailure.ReviewNotFound)
+        {
+            _logger.LogInformation("Review moderation target was not found.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 404, Title = "Review not found", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReviewModerationException ex)
+        {
+            _logger.LogInformation("Review moderation was rejected: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 409, Title = "Review moderation conflict", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReviewRatingSummaryNotFoundException ex)
+        {
+            _logger.LogInformation("Rating summary requested for an unavailable product.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 404, Title = "Product not found", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReturnRequestException ex) when (ex.Failure is ReturnRequestFailure.OrderNotFound or ReturnRequestFailure.OrderItemNotFound)
+        {
+            _logger.LogInformation("Return request resource was not found: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 404, Title = "Return request resource not found", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReturnRequestException ex) when (ex.Failure == ReturnRequestFailure.InvalidRequest)
+        {
+            _logger.LogInformation("Return request input was rejected.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 400, Title = "Invalid return request", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (ReturnRequestException ex)
+        {
+            _logger.LogInformation("Return request was rejected: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 409, Title = "Return request cannot be created", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (AdminReturnDecisionException ex) when (ex.Failure == AdminReturnDecisionFailure.ReturnRequestNotFound)
+        {
+            _logger.LogInformation("Admin return decision target was not found.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails { Status = 404, Title = "Return request not found", Detail = ex.Message, Instance = context.Request.Path }
+            });
+        }
+        catch (AdminReturnDecisionException ex)
+        {
+            _logger.LogInformation("Admin return decision was rejected: {Failure}.", ex.Failure);
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = ex.Failure == AdminReturnDecisionFailure.InvalidDecision
+                ? StatusCodes.Status400BadRequest
+                : StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails
+                {
+                    Status = context.Response.StatusCode,
+                    Title = ex.Failure == AdminReturnDecisionFailure.InvalidDecision ? "Invalid return decision" : "Return decision conflict",
+                    Detail = ex.Message,
                     Instance = context.Request.Path
                 }
             });

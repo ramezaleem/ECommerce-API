@@ -1,7 +1,10 @@
 using System.Data;
+using ECommerce.Application.Abstractions.Inventory;
 using ECommerce.Application.Features.Orders.Create;
 using ECommerce.Application.Features.Checkout;
 using ECommerce.Application.Pricing;
+using ECommerce.Application.Coupons;
+using ECommerce.Domain.Coupons;
 using ECommerce.Domain.Orders;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,22 +16,32 @@ public sealed class OrderCreationRepository : IOrderCreationRepository
     private readonly IPricingCalculationService _pricing;
     private readonly IOrderChargesCalculationService _charges;
     private readonly OrderChargesPolicy _chargesPolicy;
+    private readonly IInventoryService _inventory;
+    private readonly ICouponValidationService _couponValidation;
+    private readonly IDiscountCalculationService _discounts;
 
     public OrderCreationRepository(
         ApplicationDbContext db,
         IPricingCalculationService pricing,
         IOrderChargesCalculationService charges,
-        OrderChargesPolicy chargesPolicy)
+        OrderChargesPolicy chargesPolicy,
+        IInventoryService inventory,
+        ICouponValidationService couponValidation,
+        IDiscountCalculationService discounts)
     {
         _db = db;
         _pricing = pricing;
         _charges = charges;
         _chargesPolicy = chargesPolicy;
+        _inventory = inventory;
+        _couponValidation = couponValidation;
+        _discounts = discounts;
     }
 
     public async Task<Order> CreateAsync(
         Guid userId,
         Guid shippingAddressId,
+        string? couponCode,
         DateTimeOffset createdAtUtc,
         CancellationToken cancellationToken = default)
     {
@@ -88,7 +101,29 @@ public sealed class OrderCreationRepository : IOrderCreationRepository
         }
 
         var pricing = _pricing.Calculate(cartLines.Select(item => new PricingLineInput(item.UnitPrice, item.Quantity)));
-        var charges = _charges.Calculate(pricing.Subtotal, 0m, _chargesPolicy);
+        Coupon? coupon = null;
+        var discountAmount = 0m;
+        if (!string.IsNullOrWhiteSpace(couponCode))
+        {
+            var normalizedCode = couponCode.Trim().ToUpperInvariant();
+            coupon = await _db.Coupons.SingleOrDefaultAsync(item => item.Code == normalizedCode, cancellationToken);
+            if (coupon is null)
+                throw new OrderCreationException(OrderCreationFailure.CouponNotFound);
+
+            var validation = _couponValidation.Validate(
+                new CouponDefinition(coupon.Code, coupon.IsActive, coupon.ValidFromUtc, coupon.ValidUntilUtc,
+                    coupon.MinimumOrderSubtotal, coupon.MaximumRedemptions, coupon.RedemptionCount),
+                new CouponValidationContext(normalizedCode, pricing.Subtotal, createdAtUtc));
+            if (!validation.IsValid)
+                throw new OrderCreationException(OrderCreationFailure.CouponInvalid);
+
+            var discountType = coupon.DiscountKind == CouponDiscountKind.Percentage
+                ? DiscountType.Percentage
+                : DiscountType.FixedAmount;
+            discountAmount = _discounts.Calculate(pricing.Subtotal, discountType, coupon.DiscountValue).DiscountAmount;
+        }
+
+        var charges = _charges.Calculate(pricing.Subtotal, discountAmount, _chargesPolicy);
         var order = Order.Create(
             userId,
             new OrderShippingAddressSnapshot(
@@ -102,28 +137,55 @@ public sealed class OrderCreationRepository : IOrderCreationRepository
                 address.CountryCode),
             cartLines.Select(item => new OrderItemInput(item.ProductId, item.ProductName, item.UnitPrice, item.Quantity)),
             pricing.Subtotal,
-            0m,
+            discountAmount,
             charges.Shipping,
             charges.Tax,
             charges.ServiceCharge,
             createdAtUtc);
 
+        _db.Orders.Add(order);
+        await _db.SaveChangesAsync(cancellationToken);
+
         foreach (var line in cartLines)
         {
-            var updated = await _db.Products
-                .Where(product => product.Id == line.ProductId && product.IsActive && product.StockQuantity >= line.Quantity)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(product => product.StockQuantity, product => product.StockQuantity - line.Quantity)
-                    .SetProperty(product => product.Version, _ => Guid.NewGuid()), cancellationToken);
-
-            if (updated != 1)
+            var inventoryResult = await _inventory.ReserveAsync(
+                new InventoryAdjustment(order.Id, line.ProductId, line.Quantity, userId),
+                cancellationToken);
+            if (inventoryResult == InventoryOperationResult.InsufficientStock)
             {
                 throw new OrderCreationException(OrderCreationFailure.InsufficientStock);
             }
+
+            if (inventoryResult != InventoryOperationResult.Success)
+            {
+                throw new OrderCreationException(OrderCreationFailure.ProductUnavailable);
+            }
         }
 
-        _db.Orders.Add(order);
-        await _db.SaveChangesAsync(cancellationToken);
+        if (coupon is not null)
+        {
+            var updated = await _db.Coupons
+                .Where(item => item.Id == coupon.Id && item.IsActive &&
+                    (item.ValidFromUtc == null || item.ValidFromUtc <= createdAtUtc) &&
+                    (item.ValidUntilUtc == null || item.ValidUntilUtc >= createdAtUtc) &&
+                    (item.MaximumRedemptions == null || item.RedemptionCount < item.MaximumRedemptions))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.RedemptionCount, item => item.RedemptionCount + 1)
+                    .SetProperty(item => item.Version, _ => Guid.NewGuid()), cancellationToken);
+            if (updated != 1)
+                throw new OrderCreationException(OrderCreationFailure.CouponInvalid);
+
+            _db.CouponUsages.Add(CouponUsage.Reserve(
+                coupon.Id, order.Id, userId, coupon.Code, discountAmount, createdAtUtc));
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (IsDuplicateCouponUsage(exception))
+            {
+                throw new OrderCreationException(OrderCreationFailure.CouponAlreadyUsed);
+            }
+        }
 
         await _db.ShoppingCartItems
             .Where(item => item.CartId == cart.Id)
@@ -140,4 +202,9 @@ public sealed class OrderCreationRepository : IOrderCreationRepository
         int StockQuantity,
         int Quantity,
         bool IsAvailable);
+
+    private static bool IsDuplicateCouponUsage(DbUpdateException exception) =>
+        exception.InnerException is Microsoft.Data.SqlClient.SqlException sqlException &&
+        sqlException.Number is 2601 or 2627 &&
+        sqlException.Message.Contains("UX_CouponUsages_OrderId", StringComparison.OrdinalIgnoreCase);
 }

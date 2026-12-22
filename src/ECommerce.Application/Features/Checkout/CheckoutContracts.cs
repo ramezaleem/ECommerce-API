@@ -65,7 +65,8 @@ public enum CheckoutValidationFailure
     CartItemUnavailable,
     SavedPaymentMethodNotFound,
     SavedPaymentMethodExpired,
-    CouponCannotBeVerified
+    CouponNotFound,
+    CouponInvalid
 }
 
 public sealed record CheckoutValidationResult(

@@ -1,6 +1,8 @@
 using System.Data;
+using ECommerce.Application.Abstractions.Inventory;
 using ECommerce.Application.Features.Orders.Cancel;
 using ECommerce.Domain.Orders;
+using ECommerce.Domain.Coupons;
 using Microsoft.EntityFrameworkCore;
 
 namespace ECommerce.Infrastructure.Persistence;
@@ -8,8 +10,13 @@ namespace ECommerce.Infrastructure.Persistence;
 public sealed class OrderCancellationRepository : IOrderCancellationRepository
 {
     private readonly ApplicationDbContext _db;
+    private readonly IInventoryService _inventory;
 
-    public OrderCancellationRepository(ApplicationDbContext db) => _db = db;
+    public OrderCancellationRepository(ApplicationDbContext db, IInventoryService inventory)
+    {
+        _db = db;
+        _inventory = inventory;
+    }
 
     public async Task<Order> CancelAsync(
         Guid orderId,
@@ -38,16 +45,28 @@ public sealed class OrderCancellationRepository : IOrderCancellationRepository
 
         foreach (var item in order.Items)
         {
-            var updated = await _db.Products
-                .Where(product => product.Id == item.ProductId && product.StockQuantity <= int.MaxValue - item.Quantity)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(product => product.StockQuantity, product => product.StockQuantity + item.Quantity)
-                    .SetProperty(product => product.Version, _ => Guid.NewGuid()), cancellationToken);
-
-            if (updated != 1)
+            var inventoryResult = await _inventory.ReleaseAsync(
+                new InventoryAdjustment(order.Id, item.ProductId, item.Quantity, userId),
+                cancellationToken);
+            if (inventoryResult != InventoryOperationResult.Success)
             {
                 throw new OrderCancellationException(OrderCancellationFailure.InventoryRestoreConflict);
             }
+        }
+
+        var couponUsage = await _db.CouponUsages.SingleOrDefaultAsync(
+            usage => usage.OrderId == order.Id && usage.Status == CouponUsageStatus.Reserved,
+            cancellationToken);
+        if (couponUsage is not null)
+        {
+            var released = await _db.Coupons
+                .Where(coupon => coupon.Id == couponUsage.CouponId && coupon.RedemptionCount > 0)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(coupon => coupon.RedemptionCount, coupon => coupon.RedemptionCount - 1)
+                    .SetProperty(coupon => coupon.Version, _ => Guid.NewGuid()), cancellationToken);
+            if (released != 1)
+                throw new OrderCancellationException(OrderCancellationFailure.CouponReleaseConflict);
+            couponUsage.Release(cancelledAtUtc);
         }
 
         order.Cancel(cancelledAtUtc);
