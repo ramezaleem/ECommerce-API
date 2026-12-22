@@ -1,0 +1,3 @@
+# Google authentication decision
+
+Google sign-in is enabled with `POST /api/auth/google`. The API accepts a Google ID token, validates its signature against Google's HTTPS OpenID discovery keys, issuer, configured `Google:ClientId` audience, and expiry, and requires `email_verified=true`. Only the verified email is used to find or create the local account; Google tokens and subjects are not persisted. New accounts receive an unusable random password hash and are marked email-verified. Existing verified accounts can sign in; existing unverified local accounts are rejected and must finish the existing email verification flow. Configure `Google:ClientId` as a deployment setting. Access and refresh tokens are issued by the existing local token pipeline.

@@ -1,0 +1,3 @@
+# Category read/admin decision
+
+Categories are a new standalone catalog entity because the current domain has no category or product persistence model to extend. Public routes list and read active categories only. Category administration routes require the existing Admin authorization policy and support listing all categories, creating, updating, and deactivating. Slugs are canonical lowercase URL keys with a unique database index. Delete is a soft deactivation to preserve category records for future product relationships; deactivated slugs remain reserved. Public category reads return 404 for inactive or unknown slugs.

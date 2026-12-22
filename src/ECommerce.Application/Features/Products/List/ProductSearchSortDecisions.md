@@ -1,0 +1,3 @@
+# Product search and sort decision
+
+The product list endpoint remains the single public query contract. Search now matches product name, slug, description, and category name, following the database collation. Sorting supports name ascending/descending, price ascending/descending, stock descending, and relevance. Relevance places exact product-name matches first, exact slug matches second, name-prefix matches third, and then other substring matches; ties are stable by name and ID. Unsupported sort keys are rejected by validation. Filters, active-state rules, and pagination remain shared with the product listing query.

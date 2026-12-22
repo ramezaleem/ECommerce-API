@@ -1,0 +1,5 @@
+# Cart mutation decisions (Tasks 047–049)
+
+Cart mutations require an authenticated owner derived from JWT `sub`. Add accepts quantities from 1 to 99, increments an existing product line, and checks product/category activity and current stock inside a serializable database transaction. Update replaces a line quantity, requires the line to belong to the owner's cart, and checks active state/current stock. These checks are point-in-time cart checks, not inventory reservations; checkout must revalidate and reserve/decrement stock atomically.
+
+Removing a missing or foreign item returns 404 to avoid disclosing another user's cart. Clearing a missing or already empty cart is idempotent and returns 204. A clear preserves the cart record and removes its lines. Cart reads and mutation responses use current catalog prices; estimated totals are informational and must not be treated as a checkout quote. No cart mutation is applied to the legacy `CartItems` table because that table is keyed to integer `Users.UserId`, unlike the current Guid `UserAccounts` identity model.

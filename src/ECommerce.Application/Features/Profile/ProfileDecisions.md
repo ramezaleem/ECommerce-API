@@ -1,0 +1,3 @@
+# Profile read/update decision
+
+Profile read and update are available only to authenticated users at `GET /api/profile` and `PUT /api/profile`. The account identifier comes from the validated JWT `sub` claim; clients cannot supply a target user ID. The profile exposes email, display name, phone number, creation time, and email verification time. Only display name and phone number can be updated. Email, password hashes, roles, and verification state remain outside this endpoint. Display name is required (up to 100 characters); phone number is optional (up to 32 characters), with blank input stored as null.

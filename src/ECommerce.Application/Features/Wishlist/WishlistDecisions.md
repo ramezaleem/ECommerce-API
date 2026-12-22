@@ -1,0 +1,3 @@
+# Wishlist decisions
+
+Wishlist operations are available only to authenticated accounts. The account owner is derived from JWT `sub`; clients cannot supply an owner ID. Products must exist and be active when added; out-of-stock active products may still be wishlisted. Listing returns current product name, slug, price, and stock availability. Re-adding the same user/product is idempotent and relies on a unique `(UserAccountId, ProductId)` index to protect concurrent requests. Removing a missing or foreign product returns 404. The legacy database WishlistItems table uses integer `Users.UserId`; this API uses Guid `UserAccounts.Id` and therefore uses a separate EF-compatible migration/table model.

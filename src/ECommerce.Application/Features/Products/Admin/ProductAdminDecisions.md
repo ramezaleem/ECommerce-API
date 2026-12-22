@@ -1,0 +1,3 @@
+# Product administration decision
+
+Product administration is restricted to the existing Admin authorization policy. Admin endpoints list, create, update, and deactivate products. Product fields are name, unique lowercase slug, description, decimal price, nonnegative stock, category, and active state. Products require an existing active category. Delete is soft deactivation to preserve catalog history. Price is stored as decimal(18,2); no currency code is added because the current project has no configured business currency. Every update and deactivation requires the product `Version` returned by the API; it is an optimistic concurrency token, and stale writes return 409. A unique slug index protects concurrent create/update races.

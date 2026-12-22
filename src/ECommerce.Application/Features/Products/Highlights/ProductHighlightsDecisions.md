@@ -1,0 +1,3 @@
+# Featured and new arrivals decision
+
+Administrators control `IsFeatured` when creating or updating a product. Public endpoints `/api/products/collections/featured` and `/api/products/collections/new-arrivals` return active products with active categories and accept a `take` limit from 1 to 50 (default 8). Featured products are ordered newest first; new arrivals are ordered by product creation time descending. Existing rows receive the migration execution time as their initial creation timestamp because no historical creation time was recorded. This is a database-derived baseline, not a claim about the products' actual launch dates.

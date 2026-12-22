@@ -1,0 +1,3 @@
+# Guest cart policy (J-02)
+
+J-02 is selected as **authenticated carts only**. Guest cart persistence/merge is not supported. All `/api/cart` operations require the `AuthenticatedCartOwner` authorization policy, which requires an authenticated principal and a `sub` claim. The user ID is never accepted from route, body, query, or cookie; repositories scope all cart reads and writes by the ID parsed from that claim. Unauthenticated guest requests receive the normal bearer challenge (401); authenticated tokens without `sub` fail the policy. This avoids introducing anonymous cart IDs, cookies, guest-to-user merge races, or an additional ownership lifecycle. Guest carts can be reconsidered as a separate policy change with explicit merge semantics.

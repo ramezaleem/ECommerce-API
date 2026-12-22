@@ -1,0 +1,8 @@
+{
+    "dotrush.roslyn.projectOrSolutionFiles": [
+        "e:\\ECommerceAPI\\ECommerce.API\\src\\ECommerce.API\\ECommerce.API.csproj",
+        "e:\\ECommerceAPI\\ECommerce.API\\src\\ECommerce.Application\\ECommerce.Application.csproj",
+        "e:\\ECommerceAPI\\ECommerce.API\\src\\ECommerce.Domain\\ECommerce.Domain.csproj",
+        "e:\\ECommerceAPI\\ECommerce.API\\src\\ECommerce.Infrastructure\\ECommerce.Infrastructure.csproj"
+    ]
+}
