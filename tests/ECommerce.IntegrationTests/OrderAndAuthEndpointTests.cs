@@ -222,14 +222,21 @@ public sealed class OrderAndAuthEndpointTests
             await db.Database.EnsureDeletedAsync();
         }
 
-        private static string BuildConnectionString(string databaseName) => new SqlConnectionStringBuilder
+        private static string BuildConnectionString(string databaseName)
         {
-            DataSource = $"{Environment.MachineName}\\TRAINEE",
-            InitialCatalog = databaseName,
-            IntegratedSecurity = true,
-            TrustServerCertificate = true,
-            Encrypt = false,
-            ConnectTimeout = 5
-        }.ConnectionString;
+            var serverName = Environment.GetEnvironmentVariable("ECOMMERCE_TEST_SQLSERVER");
+            if (string.IsNullOrWhiteSpace(serverName))
+                throw new InvalidOperationException("Set ECOMMERCE_TEST_SQLSERVER to a SQL Server instance before running SQL Server integration tests.");
+
+            return new SqlConnectionStringBuilder
+            {
+                DataSource = serverName,
+                InitialCatalog = databaseName,
+                IntegratedSecurity = true,
+                TrustServerCertificate = true,
+                Encrypt = false,
+                ConnectTimeout = 5
+            }.ConnectionString;
+        }
     }
 }
