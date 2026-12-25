@@ -2,10 +2,10 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using ECommerce.Application.Abstractions.Identity;
 using ECommerce.Application.Features.Auth.Login;
 using ECommerce.Application.Features.Checkout;
-using ECommerce.Application.Features.Orders.Create;
 using ECommerce.Domain.Catalog;
 using ECommerce.Domain.Customers;
 using ECommerce.Domain.Identity;
@@ -13,10 +13,8 @@ using ECommerce.Domain.Orders;
 using ECommerce.Domain.Shopping;
 using ECommerce.Infrastructure.Persistence;
 using ECommerce.IntegrationTests.Infrastructure;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ECommerce.IntegrationTests;
 
@@ -48,11 +46,12 @@ public sealed class OrderAndAuthEndpointTests
     [Fact]
     public async Task Create_order_endpoint_enforces_auth_model_binding_and_resolves_checkout_dependencies()
     {
-        await using var factory = new SuccessfulCheckoutApiFactory();
+        await using var factory = new SqlServerCheckoutApiFactory();
+        await factory.InitializeDatabaseAsync();
         using var client = CreateClient(factory);
         const string email = "checkout-endpoint@example.com";
         var owner = await SeedUserAsync(factory, email, Password);
-        var addressId = await SeedCheckoutDataAsync(factory, owner.Id);
+        var addressId = await SeedCheckoutDataAsync(factory, owner.Id, quantity: 2, stock: 5);
 
         var request = new CheckoutRequest(addressId, null, null);
         var anonymous = await client.PostAsJsonAsync("/api/checkout/orders", request);
@@ -67,7 +66,7 @@ public sealed class OrderAndAuthEndpointTests
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var response = Assert.IsType<CheckoutResponse>(await created.Content.ReadFromJsonAsync<CheckoutResponse>());
         Assert.Single(response.Items);
-        Assert.Equal(15m, response.Subtotal);
+        Assert.Equal(30m, response.Subtotal);
 
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -76,7 +75,44 @@ public sealed class OrderAndAuthEndpointTests
         Assert.Equal(owner.Id, persisted.UserAccountId);
         Assert.Equal(response.OrderId, persistedItem.OrderId);
         Assert.Equal(response.Items[0].ProductId, persistedItem.ProductId);
-        Assert.Equal(1, persistedItem.Quantity);
+        Assert.Equal(2, persistedItem.Quantity);
+        var persistedProduct = await db.Products.AsNoTracking().SingleAsync(product => product.Id == persistedItem.ProductId);
+        Assert.Equal(3, persistedProduct.StockQuantity);
+        var inventoryAudit = await db.InventoryTransactions.AsNoTracking().SingleAsync(transaction => transaction.OrderId == persisted.Id);
+        Assert.Equal(-2, inventoryAudit.QuantityDelta);
+    }
+
+    [Fact]
+    public async Task Concurrent_checkout_requests_for_last_unit_create_one_order_and_never_overdraw_stock()
+    {
+        await using var factory = new SqlServerCheckoutApiFactory();
+        await factory.InitializeDatabaseAsync();
+        using var firstClient = CreateClient(factory);
+        using var secondClient = CreateClient(factory);
+        const string email = "concurrent-checkout-endpoint@example.com";
+        var owner = await SeedUserAsync(factory, email, Password);
+        var addressId = await SeedCheckoutDataAsync(factory, owner.Id, quantity: 1, stock: 1);
+        var token = await LoginAsync(firstClient, email, Password);
+        var authorization = new AuthenticationHeaderValue("Bearer", token);
+        firstClient.DefaultRequestHeaders.Authorization = authorization;
+        secondClient.DefaultRequestHeaders.Authorization = authorization;
+        var request = new CheckoutRequest(addressId, null, null);
+
+        var responses = await Task.WhenAll(
+            firstClient.PostAsJsonAsync("/api/checkout/orders", request),
+            secondClient.PostAsJsonAsync("/api/checkout/orders", request));
+
+        Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Created);
+        var rejected = Assert.Single(responses, response => response.StatusCode != HttpStatusCode.Created);
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var product = await db.Products.AsNoTracking().SingleAsync();
+        Assert.Equal(0, product.StockQuantity);
+        Assert.Equal(1, await db.Orders.CountAsync());
+        Assert.Equal(1, await db.InventoryTransactions.CountAsync());
+        Assert.Equal(-1, (await db.InventoryTransactions.AsNoTracking().SingleAsync()).QuantityDelta);
     }
 
     [Fact]
@@ -137,17 +173,17 @@ public sealed class OrderAndAuthEndpointTests
         await db.SaveChangesAsync();
     }
 
-    private static async Task<Guid> SeedCheckoutDataAsync(ECommerceApiFactory factory, Guid ownerId)
+    private static async Task<Guid> SeedCheckoutDataAsync(ECommerceApiFactory factory, Guid ownerId, int quantity = 1, int stock = 5)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var category = Category.Create("Endpoint category", $"endpoint-category-{Guid.NewGuid():N}", null, 1);
         var product = Product.Create("Available endpoint product", $"available-endpoint-{Guid.NewGuid():N}", null,
-            15m, 5, category.Id, false, Now);
+            15m, stock, category.Id, false, Now);
         var address = Address.Create(ownerId, "Recipient", "5550100", "Street", null, "City", null, "10000", "US");
         var cart = ShoppingCart.Create(ownerId, Now);
         db.AddRange(category, product, address, cart);
-        db.ShoppingCartItems.Add(ShoppingCartItem.Create(cart.Id, product.Id, 1));
+        db.ShoppingCartItems.Add(ShoppingCartItem.Create(cart.Id, product.Id, quantity));
         await db.SaveChangesAsync();
         return address.Id;
     }
@@ -158,42 +194,42 @@ public sealed class OrderAndAuthEndpointTests
         [new OrderItemInput(Guid.NewGuid(), "Endpoint test product", 10m, 1)],
         10m, 0m, 0m, 0m, 0m, Now);
 
-    private sealed class SuccessfulCheckoutApiFactory : ECommerceApiFactory
+    private sealed class SqlServerCheckoutApiFactory : ECommerceApiFactory
     {
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            base.ConfigureWebHost(builder);
-            builder.ConfigureServices(services =>
-            {
-                services.RemoveAll<IOrderCreationRepository>();
-                services.AddScoped<IOrderCreationRepository, InMemoryOrderCreationRepository>();
-            });
-        }
-    }
+        private readonly string _databaseName;
+        private readonly string _connectionString;
 
-    private sealed class InMemoryOrderCreationRepository(ApplicationDbContext db) : IOrderCreationRepository
-    {
-        public async Task<Order> CreateAsync(Guid userId, Guid shippingAddressId, string? couponCode,
-            DateTimeOffset createdAtUtc, CancellationToken cancellationToken = default)
+        public SqlServerCheckoutApiFactory() : this($"ECommerceCheckoutTests_{Guid.NewGuid():N}") { }
+
+        private SqlServerCheckoutApiFactory(string databaseName) : base(databaseConnectionString: BuildConnectionString(databaseName))
         {
-            var address = await db.Addresses.AsNoTracking().SingleAsync(
-                item => item.Id == shippingAddressId && item.UserAccountId == userId, cancellationToken);
-            var cart = await db.ShoppingCarts.SingleAsync(item => item.UserAccountId == userId, cancellationToken);
-            var lines = await (
-                from cartItem in db.ShoppingCartItems.AsNoTracking()
-                join product in db.Products.AsNoTracking() on cartItem.ProductId equals product.Id
-                where cartItem.CartId == cart.Id
-                select new { product.Id, product.Name, product.Price, cartItem.Quantity })
-                .ToListAsync(cancellationToken);
-            var subtotal = lines.Sum(line => line.Price * line.Quantity);
-            var order = Order.Create(userId,
-                new OrderShippingAddressSnapshot(address.RecipientName, address.PhoneNumber, address.AddressLine1,
-                    address.AddressLine2, address.City, address.StateOrProvince, address.PostalCode, address.CountryCode),
-                lines.Select(line => new OrderItemInput(line.Id, line.Name, line.Price, line.Quantity)),
-                subtotal, 0m, 0m, 0m, 0m, createdAtUtc);
-            db.Orders.Add(order);
-            await db.SaveChangesAsync(cancellationToken);
-            return order;
+            _databaseName = databaseName;
+            _connectionString = BuildConnectionString(_databaseName);
         }
+
+        public async Task InitializeDatabaseAsync()
+        {
+            await using var scope = Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.EnsureCreatedAsync();
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            SqlConnection.ClearAllPools();
+            var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlServer(_connectionString).Options;
+            await using var db = new ApplicationDbContext(options);
+            await db.Database.EnsureDeletedAsync();
+        }
+
+        private static string BuildConnectionString(string databaseName) => new SqlConnectionStringBuilder
+        {
+            DataSource = $"{Environment.MachineName}\\TRAINEE",
+            InitialCatalog = databaseName,
+            IntegratedSecurity = true,
+            TrustServerCertificate = true,
+            Encrypt = false,
+            ConnectTimeout = 5
+        }.ConnectionString;
     }
 }

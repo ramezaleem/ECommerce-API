@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ECommerce.IntegrationTests.Infrastructure;
 
-public class ECommerceApiFactory(string environmentName = "Testing") : WebApplicationFactory<ECommerce.API.Program>
+public class ECommerceApiFactory(string environmentName = "Testing", string? databaseConnectionString = null) : WebApplicationFactory<ECommerce.API.Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -23,15 +23,22 @@ public class ECommerceApiFactory(string environmentName = "Testing") : WebApplic
                 ["Jwt:Audience"] = "integration-tests-client",
                 ["Jwt:ExpiryMinutes"] = "15",
                 ["Jwt:RefreshTokenExpiryDays"] = "30",
-                ["ConnectionStrings:DefaultConnection"] = "Server=(localdb)\\mssqllocaldb;Database=unused-integration-tests;Trusted_Connection=True"
+                ["ConnectionStrings:DefaultConnection"] = databaseConnectionString ?? "Server=(localdb)\\mssqllocaldb;Database=unused-integration-tests;Trusted_Connection=True"
             }));
         builder.ConfigureServices(services =>
         {
-            var databaseName = $"ecommerce-tests-{Guid.NewGuid():N}";
+            var databaseName = databaseConnectionString is null
+                ? $"ecommerce-tests-{Guid.NewGuid():N}"
+                : null;
             services.RemoveAll<ApplicationDbContext>();
             services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
             services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseInMemoryDatabase(databaseName));
+            {
+                if (databaseConnectionString is null)
+                    options.UseInMemoryDatabase(databaseName!);
+                else
+                    options.UseSqlServer(databaseConnectionString);
+            });
             services.RemoveAll<INotificationService>();
             services.AddSingleton<INotificationService, NoOpNotificationService>();
         });
