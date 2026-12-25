@@ -677,6 +677,25 @@ public sealed class GlobalExceptionMiddleware
                 }
             });
         }
+        catch (Exception ex) when (ex.GetBaseException() is Microsoft.Data.SqlClient.SqlException { Number: 1205 })
+        {
+            _logger.LogInformation("A request was rejected after a database deadlock during a concurrent operation.");
+            if (context.Response.HasStarted) throw;
+            context.Response.Clear();
+            CorrelationIdMiddleware.SetResponseHeader(context);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            await _problemDetailsService.WriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = context,
+                ProblemDetails = new ProblemDetails
+                {
+                    Status = StatusCodes.Status409Conflict,
+                    Title = "Conflict",
+                    Detail = "The request conflicted with another operation. Please retry.",
+                    Instance = context.Request.Path
+                }
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "An unhandled exception occurred.");

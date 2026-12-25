@@ -6,6 +6,7 @@ using ECommerce.Application.Pricing;
 using ECommerce.Application.Coupons;
 using ECommerce.Domain.Coupons;
 using ECommerce.Domain.Orders;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace ECommerce.Infrastructure.Persistence;
@@ -148,9 +149,21 @@ public sealed class OrderCreationRepository : IOrderCreationRepository
 
         foreach (var line in cartLines)
         {
-            var inventoryResult = await _inventory.ReserveAsync(
-                new InventoryAdjustment(order.Id, line.ProductId, line.Quantity, userId),
-                cancellationToken);
+            InventoryOperationResult inventoryResult;
+            try
+            {
+                inventoryResult = await _inventory.ReserveAsync(
+                    new InventoryAdjustment(order.Id, line.ProductId, line.Quantity, userId),
+                    cancellationToken);
+            }
+            catch (SqlException exception) when (exception.Number == 1205)
+            {
+                throw new OrderCreationException(OrderCreationFailure.ConcurrencyConflict);
+            }
+            catch (DbUpdateException exception) when (exception.GetBaseException() is SqlException { Number: 1205 })
+            {
+                throw new OrderCreationException(OrderCreationFailure.ConcurrencyConflict);
+            }
             if (inventoryResult == InventoryOperationResult.InsufficientStock)
             {
                 throw new OrderCreationException(OrderCreationFailure.InsufficientStock);

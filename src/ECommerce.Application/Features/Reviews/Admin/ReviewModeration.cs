@@ -1,4 +1,5 @@
 using ECommerce.Domain.Catalog;
+using ECommerce.Application.Abstractions.Logging;
 using FluentValidation;
 
 namespace ECommerce.Application.Features.Reviews.Admin;
@@ -58,11 +59,13 @@ public sealed class ReviewModerationService : IReviewModerationService
 {
     private readonly IReviewModerationRepository _repository;
     private readonly TimeProvider _clock;
+    private readonly IBusinessTransitionLogger _transitionLogger;
 
-    public ReviewModerationService(IReviewModerationRepository repository, TimeProvider clock)
+    public ReviewModerationService(IReviewModerationRepository repository, TimeProvider clock, IBusinessTransitionLogger transitionLogger)
     {
         _repository = repository;
         _clock = clock;
+        _transitionLogger = transitionLogger;
     }
 
     public async Task<IReadOnlyList<ReviewModerationResponse>> ListAsync(ReviewModerationStatus? status, CancellationToken cancellationToken = default) =>
@@ -77,6 +80,7 @@ public sealed class ReviewModerationService : IReviewModerationService
 
         var review = await _repository.FindAsync(reviewId, cancellationToken)
             ?? throw new ReviewModerationException(ReviewModerationFailure.ReviewNotFound);
+        var previousStatus = review.ModerationStatus;
         try
         {
             review.Moderate(request.Version, request.Status, moderatorUserId, request.Note, _clock.GetUtcNow());
@@ -86,6 +90,7 @@ public sealed class ReviewModerationService : IReviewModerationService
         {
             throw new ReviewModerationException(ReviewModerationFailure.ConcurrencyConflict);
         }
+        _transitionLogger.LogTransition("product-review", "admin-moderation", previousStatus.ToString(), review.ModerationStatus.ToString());
         return Map(review);
     }
 

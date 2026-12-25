@@ -39,7 +39,8 @@ public enum OrderCreationFailure
     InsufficientStock,
     CouponNotFound,
     CouponInvalid,
-    CouponAlreadyUsed
+    CouponAlreadyUsed,
+    ConcurrencyConflict
 }
 
 public interface ICreateOrderService
